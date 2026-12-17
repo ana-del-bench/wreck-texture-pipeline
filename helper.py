@@ -28,3 +28,43 @@ def show_and_save(image, title, filename, cmap=None):
 def load_painting(path):
     img = io.imread(path)
     return img[:, :, :3]
+
+def pick_patch(img):
+    plt.figure()
+    plt.imshow(img)
+    plt.title("Click two opposite corners to make a patch")
+    (x1, y1), (x2, y2) = plt.ginput(2, timeout=0)
+    plt.close()
+
+    left, right = sorted([int(x1), int(x2)])
+    top, bottom = sorted([int(y1), int(y2)])
+
+    print(f"img[{top}:{bottom}, {left}:{right}]")
+    return img[top:bottom, left:right]
+
+def pick_patches(img, n):
+    plt.figure()
+    plt.imshow(img)
+    plt.title("Click two opposite corners for each patch")
+
+    boxes = []
+    for i in range(n):
+        (x1, y1), (x2, y2) = plt.ginput(2, timeout=0)
+        left, right = sorted([int(x1), int(x2)])
+        top, bottom = sorted([int(y1), int(y2)])
+        boxes.append((top, bottom, left, right))
+
+        box = plt.Rectangle((left, top), right - left, bottom - top,
+                            edgecolor="red", facecolor="none", linewidth=2)
+        plt.gca().add_patch(box)
+        plt.text(left, top - 15, str(i + 1), color="red", fontsize=12)
+        plt.draw()
+
+    patches = []
+    for i, box in enumerate(boxes):
+        mine = input(f"Patch {i + 1}, your answer: ")
+        patches.append((box, mine))
+
+    plt.close()
+    print(patches)
+    return patches
