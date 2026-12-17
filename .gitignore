@@ -227,3 +227,5 @@ paintings/
 outputs/
 blender/*.blend
 blender/*.blend1
+*.blend
+*.blend1
