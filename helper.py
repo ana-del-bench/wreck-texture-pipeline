@@ -10,12 +10,15 @@ import matplotlib.pyplot as plt
 import os
 
 
-def get_gradients(patch):
+def get_gradients(patch, region=None):
     gray = cv.cvtColor(patch, cv.COLOR_RGB2GRAY)
     gray = cv.GaussianBlur(gray, (5, 5), 0)
 
     Ix = cv.Sobel(gray, cv.CV_64F, 1, 0)
     Iy = cv.Sobel(gray, cv.CV_64F, 0, 1)
+
+    if region is not None:
+        return Ix[region], Iy[region]
 
     return Ix, Iy
 
@@ -28,6 +31,8 @@ def show_and_save(image, title, filename, cmap=None):
 
 def load_painting(path):
     img = io.imread(path)
+    if img.ndim ==2:                #for grayscale
+        img = np.dstack([img] * 3)
     return img[:, :, :3]
 
 def pick_patch(img):

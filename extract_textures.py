@@ -8,10 +8,21 @@ import helper as hlp
 
 # ---------- settings ----------
 PAINTING = "paintings/KailuaPortBow.jpg"
-MASK_FILE = "masks/kailua.npy"
-K = 5
-L_WEIGHT = 0.5
-#SHIP_POINTS = np.array([[385, 1063], [440, 1026], [561, 1016], [814, 948], [1061, 902], [1379, 856], [1452, 750], [1541, 740], [1560, 659], [1731, 636], [1849, 678], [1882, 688], [2279, 623], [2375, 658], [2399, 605], [2487, 623], [2487, 655], [2654, 679], [2736, 711], [2717, 810], [2653, 888], [2565, 947], [2444, 1016], [2284, 1089], [2112, 1158], [1843, 1243], [1475, 1336], [1146, 1374], [791, 1456], [677, 1260], [562, 1172], [390, 1093]])
+SCENE_FILE = "masks/KailuaPortBow.npy"
+SHIP_FILE = "masks/kailua.npy"
+
+K_SHIP = 4
+K_ENV = 2
+K_TOTAL = K_SHIP + K_ENV
+
+FEATURE_WEIGHTS = np.array([0.6, 1, 1, 0.8, 0.8])  # L_flat | a | b | energy | coherence
+LIGHT_SIGMA = 80     # blur for removing the lighting gradient
+TENSOR_SIGMA = 8     # window for local texture (size in pixels)
+VOTE_SIZE = 25       # majority-filter window (size in pixels)
+
+SHRINK = 4        # erodes zone edges so the outline doesn't count as pattern (pixels)
+MIN_AREA = 5000   # filters out small regions (pixels)
+
 SMOOTH_CUTOFF = 5
 SPOTS_CUTOFF = 0.37     #compares edge cover
 STREAKS_CUTOFF = 0.33   #compares coherence
@@ -34,24 +45,51 @@ def make_mask(img, points):
     cv.fillPoly(mask, [points], 255)
     return mask
 
-def segment(img, mask): 
-    smooth = cv.medianBlur(img, 15)
+def flatten_light(L, mask, sigma=LIGHT_SIGMA):
+    m = (mask == 255).astype(np.float64)
+    num = cv.GaussianBlur(L * m, (0, 0), sigma)
+    den = cv.GaussianBlur(m, (0, 0), sigma)
+    return L - num / (den + 1e-6)
+
+def texture_maps(img, sigma=TENSOR_SIGMA):
+    Ix, Iy = hlp.get_gradients(img)
+    Jxx = cv.GaussianBlur(Ix * Ix, (0, 0), sigma)
+    Jyy = cv.GaussianBlur(Iy * Iy, (0, 0), sigma)
+    Jxy = cv.GaussianBlur(Ix * Iy, (0, 0), sigma)
+    energy = Jxx + Jyy
+    coh = np.sqrt((Jxx - Jyy)**2 + 4 * Jxy**2) / (energy + 1e-6)
+    return np.log1p(energy), coh
+
+def majority_filter(zones, inside, k, size=VOTE_SIZE):
+    votes = np.stack([cv.blur((zones == i).astype(np.float32), (size, size))
+                      for i in range(1, k + 1)])
+    out = np.zeros_like(zones)
+    out[inside] = votes.argmax(0)[inside] + 1
+    return out
+
+def segment(img, mask, k):
+    inside = mask == 255
+
+    smooth = cv.medianBlur(img, 7)
     lab = col.rgb2lab(smooth)
-    lab[:, :, 0] *= L_WEIGHT
+    L_flat = flatten_light(lab[:, :, 0], mask)
+    energy, coh = texture_maps(img)
 
-    pixels = lab[mask == 255].astype(np.float32)
+    feats = np.dstack([L_flat, lab[:, :, 1], lab[:, :, 2], energy, coh])
+    X = feats[inside]
+    X = (X - X.mean(0)) / (X.std(0) + 1e-6)
+    X = (X * FEATURE_WEIGHTS).astype(np.float32)
 
-    criteria = (cv.TERM_CRITERIA_EPS + cv.TERM_CRITERIA_MAX_ITER, 20, 0.5)
+    criteria = (cv.TERM_CRITERIA_EPS + cv.TERM_CRITERIA_MAX_ITER, 50, 0.1)
+    cv.setRNGSeed(0) 
+    _, labels, _ = cv.kmeans(X, k, None, criteria, 5, cv.KMEANS_PP_CENTERS)
 
-    compactness, labels, centers = cv.kmeans(pixels, K, None, criteria, 3, cv.KMEANS_PP_CENTERS)
+    zones = np.zeros(mask.shape, np.int32)
+    zones[inside] = labels.flatten() + 1
+    return majority_filter(zones, inside, k)
 
-    zones = np.zeros(mask.shape)
-    zones[mask == 255] = labels.flatten() + 1
-
-    return zones
-
-def coherence(patch):
-    Ix, Iy = hlp.get_gradients(patch)
+def coherence(patch, region=None):
+    Ix, Iy = hlp.get_gradients(patch, region)
 
     Jxx = np.mean(Ix**2)
     Jyy = np.mean(Iy**2)
@@ -64,54 +102,89 @@ def coherence(patch):
 
     return top / bottom
 
-def edge_cover(patch): 
-    Ix, Iy = hlp.get_gradients(patch)
+def edge_cover(patch, region=None): 
+    Ix, Iy = hlp.get_gradients(patch, region)
     mag = np.hypot(Ix, Iy)
     cutoff = np.percentile(mag, 99) / 4
     return np.mean(mag > cutoff)
 
-def classify(patch):
-    Ix, Iy = hlp.get_gradients(patch)
+def classify(patch, region=None):
+    Ix, Iy = hlp.get_gradients(patch, region)
     strength = np.mean(np.hypot(Ix, Iy))
 
     if strength < SMOOTH_CUTOFF:
         return "smooth"
-    elif coherence(patch) > STREAKS_CUTOFF:
+    elif coherence(patch, region) > STREAKS_CUTOFF:
         return "streaks"
-    elif edge_cover(patch) > SPOTS_CUTOFF:
+    elif edge_cover(patch, region) > SPOTS_CUTOFF:
         return "blotches"
     else:
         return "spots"
     
-
 # ---------- main ----------
 img = hlp.load_painting(PAINTING)
 
-points = hlp.pick_points(img, MASK_FILE, redo=False)
-mask = make_mask(img, points)
+scene_mask = make_mask(img, hlp.pick_points(img, SCENE_FILE, redo=False))
+ship_mask = make_mask(img, hlp.pick_points(img, SHIP_FILE, redo=False))
+env_mask = cv.bitwise_and(scene_mask, cv.bitwise_not(ship_mask))
+hlp.show_and_save(env_mask, "Environment mask", "kailua_env_mask.png", cmap="gray")
 
-hlp.show_and_save(mask, "Mask", "kailua_new_mask.png", cmap="gray")
+ship_zones = segment(img, ship_mask, K_SHIP)
+env_zones = segment(img, env_mask, K_ENV)
 
-corrected = gray_world(img)
-zones = segment(img, mask)
+zones = ship_zones.copy()
+env = env_zones > 0
+zones[env] = env_zones[env] + K_SHIP
 
-# water = img[50:250, 1500:2500]
-# hull = img[1100:1200, 900:1200]
-
-# print("water: ", np.mean(water, axis=(0, 1)))
-# print("hull: ", np.mean(hull, axis=(0, 1)))
+hlp.show_and_save(zones, f"Zones (K={K_TOTAL})", f"zones_k{K_TOTAL}.png", cmap="tab10")
 
 
-hull = img[1110:1260, 900:1200]
-deck = img[990:1020, 650:810]
+# ---------- classify each zone ----------
+kernel = np.ones((2 * SHRINK + 1, 2 * SHRINK + 1), np.uint8)
+labels = []
 
-print("hull:", coherence(hull))
-print("deck:", coherence(deck))
-print("hull edge cover:", edge_cover(hull))
+for k in range(1, K_TOTAL + 1):
+    n, comp = cv.connectedComponents((zones == k).astype(np.uint8))
+    piece=0
 
+    for c in range(1, n):                         # each separate region of zone k
+        region = cv.erode((comp == c).astype(np.uint8), kernel, borderType=cv.BORDER_CONSTANT, borderValue=0)
+        if region.sum() < MIN_AREA:
+            continue
+        piece += 1
+
+        x, y, w, h = cv.boundingRect(region)     
+        patch = img[y:y + h, x:x + w]
+        reg = region[y:y + h, x:x + w] == 1
+
+        result = classify(patch, reg)
+        Ix, Iy = hlp.get_gradients(patch, reg)
+        strength = np.mean(np.hypot(Ix, Iy))
+        print(f"zone {k}.{piece} | {result} | coh {coherence(patch, reg):.2f} "
+              f"| cover {edge_cover(patch, reg):.2f} | strength {strength:.1f}")
+
+        dist = cv.distanceTransform(region, cv.DIST_L2, 5)
+        _, _, _, spot = cv.minMaxLoc(dist)
+        labels.append((spot, f"{k}.{piece} {result}"))
+
+plt.figure(figsize=(12, 7))
+plt.imshow(img)
+overlay = np.ma.masked_where(zones == 0, zones)   # outside the mask stays clear
+plt.imshow(overlay, cmap="tab10", alpha=0.45, interpolation="nearest", vmin=0, vmax=K_TOTAL)
+for (cx, cy), text in labels:
+    plt.text(cx, cy, text, color="white", fontsize=8, ha="center", va="center",
+             bbox=dict(facecolor="black", alpha=0.5, pad=1.5, edgecolor="none"))
+plt.title(f"Zone patterns (K={K_TOTAL})")
+plt.axis("off")
+plt.savefig("outputs/kailua_zone_patterns.png", dpi=200, bbox_inches="tight")
+plt.show()
+
+
+# ---------- OLD: rectangle test for tuning cutoffs (click 8 patches, label by eye) ----------
+'''
 tests = hlp.pick_patches(img, 8)
-
-#tests = [((1143, 1377, 711, 901), 'blotches'), ((738, 807, 1703, 1854), 'blotches'), ((1268, 1415, 2474, 2752), 'streaks'), ((1522, 1643, 1141, 1455), 'streaks'), ((372, 686, 1117, 1147), 'spots'), ((872, 903, 2386, 2507), 'spots'), ((661, 708, 2371, 2528), 'smooth'), ((111, 247, 1451, 1753), 'smooth')]
+# saved labels from a previous run, use instead of clicking:
+# tests = [((1143, 1377, 711, 901), 'blotches'), ((738, 807, 1703, 1854), 'blotches'), ((1268, 1415, 2474, 2752), 'streaks'), ((1522, 1643, 1141, 1455), 'streaks'), ((372, 686, 1117, 1147), 'spots'), ((872, 903, 2386, 2507), 'spots'), ((661, 708, 2371, 2528), 'smooth'), ((111, 247, 1451, 1753), 'smooth')]
 
 boxed = img.copy()
 correct = 0
@@ -123,7 +196,7 @@ for (top, bottom, left, right), mine in tests:
     Ix, Iy = hlp.get_gradients(patch)
     strength = np.mean(np.hypot(Ix, Iy))
     print(mine, "|", result, "| coh:", round(coherence(patch), 2),
-      "| cover:", round(edge_cover(patch), 2), "| strength:", round(strength, 1))
+          "| cover:", round(edge_cover(patch), 2), "| strength:", round(strength, 1))
 
     if result == mine:
         correct += 1
@@ -133,25 +206,4 @@ for (top, bottom, left, right), mine in tests:
 
 print(correct, "out of", len(tests))
 hlp.show_and_save(boxed, "Classified patches", "miki_05_patches_tuned.png")
-
-hull = img[1110:1260, 900:1200]
-deck = img[990:1020, 650:810]
-
-plt.figure(figsize=(10, 4))
-
-plt.subplot(1, 2, 1)
-plt.imshow(hull)
-plt.title(f"Hull: coherence {coherence(hull):.2f}")
-plt.axis("off")
-
-plt.subplot(1, 2, 2)
-plt.imshow(deck)
-plt.title(f"Deck: coherence {coherence(deck):.2f}")
-plt.axis("off")
-
-plt.tight_layout()
-plt.savefig("outputs/miki_06_coherence.png", dpi=200)
-plt.show()
-
-corrected = gray_world(img)
-io.imsave("outputs/miki_01_grayworld_full.png", corrected)
+'''
