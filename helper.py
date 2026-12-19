@@ -7,6 +7,7 @@ import numpy as np
 import numpy.linalg as la
 import skimage.io as io
 import matplotlib.pyplot as plt
+import os
 
 
 def get_gradients(patch):
@@ -68,3 +69,26 @@ def pick_patches(img, n):
     plt.close()
     print(patches)
     return patches
+
+def pick_points(img, path=None, redo=False):
+    if path and os.path.exists(path) and not redo:
+        print("loaded points from", path)
+        return np.load(path)
+
+    plt.figure(figsize=(13, 8))
+    plt.imshow(img)
+    plt.title("Click around the ship. Right-click to undo. Press Enter to finish.")
+    points = plt.ginput(n=-1, timeout=0)
+    plt.close()
+
+    points = np.round(points).astype(np.int32)
+
+    if path:
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        np.save(path, points)
+        print("saved", len(points), "points to", path)
+
+    return points
+

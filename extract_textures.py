@@ -8,12 +8,13 @@ import helper as hlp
 
 # ---------- settings ----------
 PAINTING = "paintings/KailuaPortBow.jpg"
+MASK_FILE = "masks/kailua.npy"
 K = 5
 L_WEIGHT = 0.5
-SHIP_POINTS = np.array([[385, 1063], [440, 1026], [561, 1016], [814, 948], [1061, 902], [1379, 856], [1452, 750], [1541, 740], [1560, 659], [1731, 636], [1849, 678], [1882, 688], [2279, 623], [2375, 658], [2399, 605], [2487, 623], [2487, 655], [2654, 679], [2736, 711], [2717, 810], [2653, 888], [2565, 947], [2444, 1016], [2284, 1089], [2112, 1158], [1843, 1243], [1475, 1336], [1146, 1374], [791, 1456], [677, 1260], [562, 1172], [390, 1093]])
+#SHIP_POINTS = np.array([[385, 1063], [440, 1026], [561, 1016], [814, 948], [1061, 902], [1379, 856], [1452, 750], [1541, 740], [1560, 659], [1731, 636], [1849, 678], [1882, 688], [2279, 623], [2375, 658], [2399, 605], [2487, 623], [2487, 655], [2654, 679], [2736, 711], [2717, 810], [2653, 888], [2565, 947], [2444, 1016], [2284, 1089], [2112, 1158], [1843, 1243], [1475, 1336], [1146, 1374], [791, 1456], [677, 1260], [562, 1172], [390, 1093]])
 SMOOTH_CUTOFF = 5
-SPOTS_CUTOFF = 0.45
-STREAKS_CUTOFF = 0.5
+SPOTS_CUTOFF = 0.37     #compares edge cover
+STREAKS_CUTOFF = 0.33   #compares coherence
 
 # ---------- functions ----------
 def gray_world(img): 
@@ -28,9 +29,9 @@ def gray_world(img):
     
     return corrected
 
-def make_mask(img): 
+def make_mask(img, points): 
     mask = np.zeros(img.shape[:2], dtype=np.uint8)
-    cv.fillPoly(mask, [SHIP_POINTS], 255)
+    cv.fillPoly(mask, [points], 255)
     return mask
 
 def segment(img, mask): 
@@ -85,7 +86,11 @@ def classify(patch):
 
 # ---------- main ----------
 img = hlp.load_painting(PAINTING)
-mask = make_mask(img)
+
+points = hlp.pick_points(img, MASK_FILE, redo=False)
+mask = make_mask(img, points)
+
+hlp.show_and_save(mask, "Mask", "kailua_new_mask.png", cmap="gray")
 
 corrected = gray_world(img)
 zones = segment(img, mask)
@@ -98,15 +103,15 @@ zones = segment(img, mask)
 
 
 hull = img[1110:1260, 900:1200]
-deck = img[990:1040, 650:850]
+deck = img[990:1020, 650:810]
 
 print("hull:", coherence(hull))
 print("deck:", coherence(deck))
 print("hull edge cover:", edge_cover(hull))
 
-#tests = hlp.pick_patches(img, 8)
+tests = hlp.pick_patches(img, 8)
 
-tests = [((1143, 1377, 711, 901), 'blotches'), ((738, 807, 1703, 1854), 'blotches'), ((1268, 1415, 2474, 2752), 'streaks'), ((1522, 1643, 1141, 1455), 'streaks'), ((372, 686, 1117, 1147), 'spots'), ((872, 903, 2386, 2507), 'spots'), ((661, 708, 2371, 2528), 'smooth'), ((111, 247, 1451, 1753), 'smooth')]
+#tests = [((1143, 1377, 711, 901), 'blotches'), ((738, 807, 1703, 1854), 'blotches'), ((1268, 1415, 2474, 2752), 'streaks'), ((1522, 1643, 1141, 1455), 'streaks'), ((372, 686, 1117, 1147), 'spots'), ((872, 903, 2386, 2507), 'spots'), ((661, 708, 2371, 2528), 'smooth'), ((111, 247, 1451, 1753), 'smooth')]
 
 boxed = img.copy()
 correct = 0
@@ -127,4 +132,26 @@ for (top, bottom, left, right), mine in tests:
     cv.putText(boxed, result, (left, top - 15), cv.FONT_HERSHEY_SIMPLEX, 1.5, (255, 0, 0), 4)
 
 print(correct, "out of", len(tests))
-hlp.show_and_save(boxed, "Classified patches", "kailua_05_patches.png")
+hlp.show_and_save(boxed, "Classified patches", "miki_05_patches_tuned.png")
+
+hull = img[1110:1260, 900:1200]
+deck = img[990:1020, 650:810]
+
+plt.figure(figsize=(10, 4))
+
+plt.subplot(1, 2, 1)
+plt.imshow(hull)
+plt.title(f"Hull: coherence {coherence(hull):.2f}")
+plt.axis("off")
+
+plt.subplot(1, 2, 2)
+plt.imshow(deck)
+plt.title(f"Deck: coherence {coherence(deck):.2f}")
+plt.axis("off")
+
+plt.tight_layout()
+plt.savefig("outputs/miki_06_coherence.png", dpi=200)
+plt.show()
+
+corrected = gray_world(img)
+io.imsave("outputs/miki_01_grayworld_full.png", corrected)
